@@ -1510,7 +1510,19 @@ func (user *User) bridgeGuild(guildID string, everything bool) error {
 	if guild == nil {
 		return errors.New("guild not found")
 	}
-	meta, _ := user.Session.State.Guild(guildID)
+	// Guard against an unavailable/uncached guild: Session.State.Guild can
+	// return a nil meta (with or without an error) when the guild is mid-
+	// reconnect or hasn't finished syncing. The old code discarded the error
+	// and dereferenced meta below (CreateMatrixRoom / meta.Channels), panicking
+	// mid-bridge and leaving a partial/empty bridge with no error reply. Fail
+	// cleanly instead so the caller can retry.
+	meta, metaErr := user.Session.State.Guild(guildID)
+	if metaErr != nil {
+		return fmt.Errorf("guild %s metadata unavailable (the bot may still be connecting to Discord): %w", guildID, metaErr)
+	}
+	if meta == nil {
+		return fmt.Errorf("guild %s metadata not in cache yet (the bot may still be connecting to Discord); please try again", guildID)
+	}
 	err := guild.CreateMatrixRoom(user, meta)
 	if err != nil {
 		return err
