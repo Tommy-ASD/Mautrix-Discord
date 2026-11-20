@@ -61,7 +61,11 @@ func (portal *Portal) getCommand(user *User, command string) (*discordgo.Applica
 	defer portal.commandsLock.Unlock()
 	cmd, ok := portal.commands[command]
 	if !ok {
-		results, err := user.Session.ApplicationCommandsSearch(portal.Key.ChannelID, command, portal.RefererOpt(""))
+		sess, err := user.liveSession()
+		if err != nil {
+			return nil, err
+		}
+		results, err := sess.ApplicationCommandsSearch(portal.Key.ChannelID, command, portal.RefererOpt(""))
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +251,12 @@ func fnCommands(ce *WrappedCommandEvent) {
 	}
 	subcmd := strings.ToLower(ce.Args[0])
 	if subcmd == "search" {
-		results, err := ce.User.Session.ApplicationCommandsSearch(ce.Portal.Key.ChannelID, ce.Args[1], ce.Portal.RefererOpt(""))
+		sess, err := ce.User.liveSession()
+		if err != nil {
+			ce.Reply("Error searching for commands: %v", err)
+			return
+		}
+		results, err := sess.ApplicationCommandsSearch(ce.Portal.Key.ChannelID, ce.Args[1], ce.Portal.RefererOpt(""))
 		if err != nil {
 			ce.Reply("Error searching for commands: %v", err)
 			return
@@ -292,12 +301,15 @@ func fnExec(ce *WrappedCommandEvent) {
 		ce.Reply("Command %q not found", command)
 	} else if options, err := executeCommand(cmd, args[1:]); err != nil {
 		ce.Reply("Error parsing arguments: %v\n\n**Usage:** "+formatCommand(cmd), err)
+	} else if sess, err := ce.User.liveSession(); err != nil {
+		// getCommand needs no session for a command the portal has cached.
+		ce.Reply("Error sending interaction: %v", err)
 	} else {
 		nonce := generateNonce()
 		ce.User.pendingInteractionsLock.Lock()
 		ce.User.pendingInteractions[nonce] = ce
 		ce.User.pendingInteractionsLock.Unlock()
-		err = ce.User.Session.SendInteractions(ce.Portal.GuildID, ce.Portal.Key.ChannelID, cmd, options, nonce, ce.Portal.RefererOpt(""))
+		err = sess.SendInteractions(ce.Portal.GuildID, ce.Portal.Key.ChannelID, cmd, options, nonce, ce.Portal.RefererOpt(""))
 		if err != nil {
 			ce.Reply("Error sending interaction: %v", err)
 			ce.User.pendingInteractionsLock.Lock()

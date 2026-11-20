@@ -545,6 +545,29 @@ func (user *User) Connected() bool {
 	return user.Session != nil
 }
 
+// errNoLiveSession is what liveSession returns. It wraps ErrNotConnected so a caller can tell it
+// apart from other failures: the provisioning API answers it with ErrCodeNotConnected.
+var errNoLiveSession = fmt.Errorf("%w to Discord; try again once connected", ErrNotConnected)
+
+// liveSession returns the user's Discord session, or errNoLiveSession when there is none.
+//
+// IsLoggedIn only checks for a stored token, and the token outlives the session: Session stays nil
+// until the startup connect assigns it, and is nil again after Disconnect (the disconnect command
+// and provisioning endpoint) until a reconnect. Code that IsLoggedIn admits, or that checks nothing,
+// gets its session here instead of dereferencing user.Session.
+//
+// The field is read once and without the user lock, like the other nil checks on it: Connect holds
+// the lock through Open and its retries, so a locked read would wait on a connect attempt. Use the
+// returned session for the rest of the operation, so a Disconnect partway through can't make a
+// later use of it a nil dereference.
+func (user *User) liveSession() (*discordgo.Session, error) {
+	sess := user.Session
+	if sess == nil {
+		return nil, errNoLiveSession
+	}
+	return sess, nil
+}
+
 const BotIntents = discordgo.IntentGuilds |
 	discordgo.IntentGuildMessages |
 	discordgo.IntentGuildMessageReactions |
@@ -1510,20 +1533,26 @@ func (user *User) bridgeGuild(guildID string, everything bool) error {
 	if guild == nil {
 		return errors.New("guild not found")
 	}
+	// GetGuildByID reads the bridge database, so it finds any guild the bridge has seen before,
+	// even when there is no session to read that guild's state from.
+	sess, err := user.liveSession()
+	if err != nil {
+		return err
+	}
 	// Guard against an unavailable/uncached guild: Session.State.Guild can
 	// return a nil meta (with or without an error) when the guild is mid-
 	// reconnect or hasn't finished syncing. The old code discarded the error
 	// and dereferenced meta below (CreateMatrixRoom / meta.Channels), panicking
 	// mid-bridge and leaving a partial/empty bridge with no error reply. Fail
 	// cleanly instead so the caller can retry.
-	meta, metaErr := user.Session.State.Guild(guildID)
+	meta, metaErr := sess.State.Guild(guildID)
 	if metaErr != nil {
 		return fmt.Errorf("guild %s metadata unavailable (the bot may still be connecting to Discord): %w", guildID, metaErr)
 	}
 	if meta == nil {
 		return fmt.Errorf("guild %s metadata not in cache yet (the bot may still be connecting to Discord); please try again", guildID)
 	}
-	err := guild.CreateMatrixRoom(user, meta)
+	err = guild.CreateMatrixRoom(user, meta)
 	if err != nil {
 		return err
 	}
@@ -1546,9 +1575,9 @@ func (user *User) bridgeGuild(guildID string, everything bool) error {
 	}
 	guild.Update()
 
-	if user.Session.IsUser {
+	if sess.IsUser {
 		log.Debug().Msg("Subscribing to guild after bridging")
-		err = user.Session.SubscribeGuild(discordgo.GuildSubscribeData{
+		err = sess.SubscribeGuild(discordgo.GuildSubscribeData{
 			GuildID:    guild.ID,
 			Typing:     true,
 			Activities: true,

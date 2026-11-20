@@ -503,7 +503,13 @@ func (p *ProvisioningAPI) guildsBridge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	alreadyExists := guild.MXID == ""
-	if err := user.bridgeGuild(guildID, body.AutoCreateChannels); err != nil {
+	if err := user.bridgeGuild(guildID, body.AutoCreateChannels); errors.Is(err, ErrNotConnected) {
+		// No session, whether or not a token is stored (this endpoint doesn't check for one).
+		jsonResponse(w, http.StatusConflict, Error{
+			Error:   "You're not connected to Discord; try again once connected",
+			ErrCode: ErrCodeNotConnected,
+		})
+	} else if err != nil {
 		p.log.Errorfln("Error bridging %s: %v", guildID, err)
 		jsonResponse(w, http.StatusInternalServerError, Error{
 			Error:   "Internal error while trying to bridge guild",
