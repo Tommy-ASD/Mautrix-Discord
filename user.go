@@ -1048,7 +1048,7 @@ func (user *User) handleGuild(meta *discordgo.Guild, timestamp time.Time, isInSp
 	guild.UpdateInfo(user, meta)
 	if len(meta.Channels) > 0 {
 		for _, ch := range meta.Channels {
-			if !user.channelIsBridgeable(ch) {
+			if !user.channelIsBridgeable(user.Session, ch) {
 				continue
 			}
 			portal := user.GetPortalByMeta(ch)
@@ -1187,7 +1187,7 @@ func (user *User) channelCreateHandler(c *discordgo.ChannelCreate) {
 	}
 	if c.GuildID == "" {
 		user.handlePrivateChannel(portal, c.Channel, time.Now(), true, user.IsInSpace(portal.Key.String()))
-	} else if user.channelIsBridgeable(c.Channel) {
+	} else if user.channelIsBridgeable(user.Session, c.Channel) {
 		err := portal.CreateMatrixRoom(user, c.Channel)
 		if err != nil {
 			user.log.Error().Err(err).
@@ -1226,7 +1226,7 @@ func (user *User) channelUpdateHandler(c *discordgo.ChannelUpdate) {
 	portal := user.GetPortalByMeta(c.Channel)
 	if c.GuildID == "" {
 		user.handlePrivateChannel(portal, c.Channel, time.Now(), true, user.IsInSpace(portal.Key.String()))
-	} else if user.channelIsBridgeable(c.Channel) {
+	} else if user.channelIsBridgeable(user.Session, c.Channel) {
 		portal.UpdateInfo(user, c.Channel)
 	}
 }
@@ -1267,7 +1267,7 @@ func (user *User) findPortal(channelID string) (*Portal, *Thread) {
 				_ = user.Session.State.ChannelAdd(channel)
 			}
 		}
-		if channel != nil && user.channelIsBridgeable(channel) {
+		if channel != nil && user.channelIsBridgeable(user.Session, channel) {
 			user.log.Debug().Str("channel_id", channelID).Msg("Creating portal and updating info to handle message")
 			portal = user.GetPortalByMeta(channel)
 			if channel.GuildID == "" {
@@ -1560,7 +1560,7 @@ func (user *User) bridgeGuild(guildID string, everything bool) error {
 	user.addGuildToSpace(guild, false, time.Now())
 	for _, ch := range meta.Channels {
 		portal := user.GetPortalByMeta(ch)
-		if (everything && user.channelIsBridgeable(ch)) || ch.Type == discordgo.ChannelTypeGuildCategory {
+		if (everything && user.channelIsBridgeable(sess, ch)) || ch.Type == discordgo.ChannelTypeGuildCategory {
 			err = portal.CreateMatrixRoom(user, ch)
 			if err != nil {
 				log.Error().Err(err).Str("channel_id", ch.ID).

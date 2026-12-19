@@ -40,16 +40,17 @@ import (
 )
 
 const (
-	testGuildID     = "111111111111111111"
-	testChannelID   = "222222222222222222"
-	testDiscordID   = "333333333333333333"
-	testMessageID   = "444444444444444444"
-	testThreadID    = "555555555555555555"
-	testUserMXID    = id.UserID("@alice:example.com")
-	testPortalRoom  = id.RoomID("!portal:example.com")
-	testManageRoom  = id.RoomID("!management:example.com")
-	testTargetEvent = id.EventID("$target")
-	testThreadRoot  = id.EventID("$threadroot")
+	testGuildID      = "111111111111111111"
+	testChannelID    = "222222222222222222"
+	testDiscordID    = "333333333333333333"
+	testMessageID    = "444444444444444444"
+	testThreadID     = "555555555555555555"
+	testNewChannelID = "666666666666666666"
+	testUserMXID     = id.UserID("@alice:example.com")
+	testPortalRoom   = id.RoomID("!portal:example.com")
+	testManageRoom   = id.RoomID("!management:example.com")
+	testTargetEvent  = id.EventID("$target")
+	testThreadRoot   = id.EventID("$threadroot")
 
 	notConnectedText = "not connected to Discord; try again once connected"
 )
@@ -347,6 +348,46 @@ func TestGuildsBridgeCommand(t *testing.T) {
 		assert.NotEmpty(t, guild.MXID)
 		assert.Equal(t, database.GuildBridgeCreateOnMessage, guild.BridgingMode)
 	})
+	t.Run("with --entire, a disconnect partway through doesn't reach the session it started with", func(t *testing.T) {
+		tb := newTestBridge(t)
+		sess, stub := newSession(t, botToken, http.StatusForbidden)
+		channel := &discordgo.Channel{ID: testNewChannelID, GuildID: testGuildID, Type: discordgo.ChannelTypeGuildText, Name: "general"}
+		require.NoError(t, sess.State.GuildAdd(&discordgo.Guild{ID: testGuildID, Name: "Test guild", Channels: []*discordgo.Channel{channel}}))
+		tb.user.Session = sess
+		// Disconnect once the guild's space exists, before the channel loop checks each channel
+		// (channelIsBridgeable) through the session.
+		disconnect := func(msg string) {
+			if strings.HasPrefix(msg, "Matrix room created") {
+				tb.user.Session = nil
+			}
+		}
+		tb.onLog.Store(&disconnect)
+		assert.Equal(t, []string{"Successfully bridged guild"}, tb.command(testManageRoom, "guilds bridge "+testGuildID+" --entire"))
+		tb.onLog.Store(nil)
+		assert.Nil(t, tb.user.Session, "the disconnect never happened")
+		// The channel check asked Discord for the user's membership through the session it started with.
+		assert.Contains(t, stub.seen(), "GET /api/v9/guilds/"+testGuildID+"/members/"+testDiscordID)
+		assert.Equal(t, database.GuildBridgeEverything, tb.br.GetGuildByID(testGuildID, false).BridgingMode)
+	})
+}
+
+func TestChannelIsBridgeable(t *testing.T) {
+	user := newTestBridge(t).user
+	guildChannel := &discordgo.Channel{ID: testChannelID, GuildID: testGuildID, Type: discordgo.ChannelTypeGuildText}
+	dm := &discordgo.Channel{ID: testChannelID, Type: discordgo.ChannelTypeDM}
+	t.Run("without a session a guild channel can't be checked, so isn't bridgeable", func(t *testing.T) {
+		require.NotPanics(t, func() { assert.False(t, user.channelIsBridgeable(nil, guildChannel)) })
+	})
+	t.Run("a DM needs no session", func(t *testing.T) {
+		assert.True(t, user.channelIsBridgeable(nil, dm))
+	})
+	t.Run("with a session it checks through that session", func(t *testing.T) {
+		sess, stub := newSession(t, botToken, http.StatusForbidden)
+		require.NoError(t, sess.State.GuildAdd(&discordgo.Guild{ID: testGuildID}))
+		// The membership lookup fails, so the permissions can't be computed, which counts as bridgeable.
+		assert.True(t, user.channelIsBridgeable(sess, guildChannel))
+		assert.Equal(t, []string{"GET /api/v9/guilds/" + testGuildID + "/members/" + testDiscordID}, stub.seen())
+	})
 }
 
 func bridgeGuildOverProvisioning(tb *testBridge) *httptest.ResponseRecorder {
@@ -452,6 +493,29 @@ func TestCreatePortal(t *testing.T) {
 		require.Len(t, replies, 1)
 		assert.True(t, strings.HasPrefix(replies[0], "Failed to get channel info: HTTP 403"), replies[0])
 		assert.Equal(t, []string{"GET /api/v9/channels/" + testChannelID}, stub.seen())
+	})
+	t.Run("a disconnect after the channel lookup doesn't reach the session it started with", func(t *testing.T) {
+		tb := newTestBridge(t)
+		sess, stub := newSession(t, botToken, 0)
+		require.NoError(t, sess.State.GuildAdd(&discordgo.Guild{ID: testGuildID}))
+		stub.respond = func(r *http.Request) (int, string) {
+			if r.Method+" "+r.URL.Path == "GET /api/v9/channels/"+testChannelID {
+				// Disconnect before the channel check (channelIsBridgeable) reads the session.
+				tb.user.Session = nil
+				return http.StatusOK, fmt.Sprintf(`{"id":%q,"guild_id":%q,"type":0}`, testChannelID, testGuildID)
+			}
+			return http.StatusForbidden, `{"message":"Missing Access","code":50001}`
+		}
+		tb.user.Session = sess
+		replies := tb.command(testManageRoom, "create-portal "+testChannelID)
+		assert.Nil(t, tb.user.Session, "the disconnect never happened")
+		require.Len(t, replies, 1)
+		// The test guild bridges nothing yet, so the command stops right after the channel check.
+		assert.True(t, strings.HasPrefix(replies[0], "That guild is set to not bridge any messages"), replies[0])
+		assert.Equal(t, []string{
+			"GET /api/v9/channels/" + testChannelID,
+			"GET /api/v9/guilds/" + testGuildID + "/members/" + testDiscordID,
+		}, stub.seen())
 	})
 }
 
@@ -591,6 +655,18 @@ func insertBridgedMessage(tb *testBridge) {
 	msg.Insert()
 }
 
+// addThread registers a Discord thread rooted at testThreadRoot in the test portal.
+func addThread(tb *testBridge) {
+	dbThread := tb.br.DB.Thread.New()
+	dbThread.ID = testThreadID
+	dbThread.ParentID = testChannelID
+	dbThread.RootDiscordID = testMessageID
+	dbThread.RootMXID = testThreadRoot
+	tb.br.threadsByRootMXID[testThreadRoot] = &Thread{Thread: dbThread, Parent: tb.portal}
+}
+
+const threadJoinRequest = "PUT /api/v9/channels/" + testThreadID + "/thread-members/@me"
+
 // The portal handles Matrix reactions on its message loop, which has no recover, so a panic in
 // handleMatrixReaction would end the bridge process. These call it directly and require no panic.
 func TestMatrixReaction(t *testing.T) {
@@ -606,12 +682,7 @@ func TestMatrixReaction(t *testing.T) {
 	})
 	t.Run("without a session, joining a thread", func(t *testing.T) {
 		tb := newTestBridge(t)
-		dbThread := tb.br.DB.Thread.New()
-		dbThread.ID = testThreadID
-		dbThread.ParentID = testChannelID
-		dbThread.RootDiscordID = testMessageID
-		dbThread.RootMXID = testThreadRoot
-		tb.br.threadsByRootMXID[testThreadRoot] = &Thread{Thread: dbThread, Parent: tb.portal}
+		addThread(tb)
 		evt := reaction("$join", testThreadRoot, JoinThreadReaction)
 		require.NotPanics(t, func() { tb.portal.handleMatrixReaction(tb.user, evt) })
 		status := tb.hs.statusFor(t, evt.ID)
@@ -647,5 +718,98 @@ func TestMatrixReaction(t *testing.T) {
 		tb.onQuery.Store(nil)
 		assert.Nil(t, tb.user.Session, "the disconnect never happened")
 		assert.Equal(t, []string{"PUT /api/v9/channels/" + testChannelID + "/messages/" + testMessageID + "/reactions/👍/@me"}, stub.seen())
+	})
+	t.Run("with a session, joining a thread joins it on Discord", func(t *testing.T) {
+		tb := newTestBridge(t)
+		addThread(tb)
+		var stub *discordStub
+		tb.user.Session, stub = newSession(t, botToken, http.StatusNoContent)
+		require.NotPanics(t, func() { tb.portal.handleMatrixReaction(tb.user, reaction("$join", testThreadRoot, JoinThreadReaction)) })
+		assert.Equal(t, []string{threadJoinRequest}, stub.seen())
+		assert.True(t, tb.user.IsInPortal(testThreadID))
+	})
+	t.Run("a disconnect before the thread join is caught by the join", func(t *testing.T) {
+		tb := newTestBridge(t)
+		addThread(tb)
+		var stub *discordStub
+		tb.user.Session, stub = newSession(t, botToken, http.StatusNoContent)
+		// Disconnect when Thread.Join checks whether the user is in the thread already, after
+		// handleMatrixReaction's own check.
+		disconnect := func(query string) {
+			if strings.Contains(query, "FROM user_portal") {
+				tb.user.Session = nil
+			}
+		}
+		tb.onQuery.Store(&disconnect)
+		require.NotPanics(t, func() { tb.portal.handleMatrixReaction(tb.user, reaction("$join", testThreadRoot, JoinThreadReaction)) })
+		tb.onQuery.Store(nil)
+		assert.Nil(t, tb.user.Session, "the disconnect never happened")
+		assert.Empty(t, stub.seen())
+	})
+	t.Run("a disconnect partway through a thread join doesn't reach the session it started with", func(t *testing.T) {
+		tb := newTestBridge(t)
+		addThread(tb)
+		// With initial thread backfill on, Join reads the thread's last message before joining.
+		tb.br.Config.Bridge.Backfill.Limits.Initial.Thread = 1
+		var stub *discordStub
+		// The join fails, so no backfill starts: this test is about the join's own session.
+		tb.user.Session, stub = newSession(t, botToken, http.StatusForbidden)
+		disconnect := func(query string) {
+			if strings.Contains(query, "FROM message") && strings.Contains(query, "dc_thread_id=") {
+				tb.user.Session = nil
+			}
+		}
+		tb.onQuery.Store(&disconnect)
+		require.NotPanics(t, func() { tb.portal.handleMatrixReaction(tb.user, reaction("$join", testThreadRoot, JoinThreadReaction)) })
+		tb.onQuery.Store(nil)
+		assert.Nil(t, tb.user.Session, "the disconnect never happened")
+		assert.Equal(t, []string{threadJoinRequest}, stub.seen())
+	})
+}
+
+// HandleMatrixReadReceipt runs on the portal's message loop too.
+func TestMatrixReadReceipt(t *testing.T) {
+	ackRequest := "POST /api/v9/channels/" + testChannelID + "/messages/" + testMessageID + "/ack"
+	t.Run("without a session", func(t *testing.T) {
+		tb := newTestBridge(t)
+		insertBridgedMessage(tb)
+		require.NotPanics(t, func() { tb.portal.HandleMatrixReadReceipt(tb.user, testTargetEvent, event.ReadReceipt{}) })
+	})
+	t.Run("a disconnect partway through doesn't reach the session it started with", func(t *testing.T) {
+		tb := newTestBridge(t)
+		insertBridgedMessage(tb)
+		// A user account: the bridge sends read receipts only for those.
+		sess, stub := newSession(t, userToken, http.StatusOK)
+		tb.user.Session = sess
+		// Disconnect when the handler looks up the message read, before it checks the account
+		// type and sends the receipt.
+		disconnect := func(query string) {
+			if strings.Contains(query, "FROM message") && strings.Contains(query, "AND mxid=") {
+				tb.user.Session = nil
+			}
+		}
+		tb.onQuery.Store(&disconnect)
+		require.NotPanics(t, func() { tb.portal.HandleMatrixReadReceipt(tb.user, testTargetEvent, event.ReadReceipt{}) })
+		tb.onQuery.Store(nil)
+		assert.Nil(t, tb.user.Session, "the disconnect never happened")
+		assert.Equal(t, []string{ackRequest}, stub.seen())
+	})
+	t.Run("a disconnect before the account check doesn't reach the session it started with", func(t *testing.T) {
+		tb := newTestBridge(t)
+		insertBridgedMessage(tb)
+		sess, stub := newSession(t, userToken, http.StatusOK)
+		tb.user.Session = sess
+		// A receipt in a thread the bridge doesn't know: disconnect while the handler looks it up.
+		disconnect := func(query string) {
+			if strings.Contains(query, "FROM thread") {
+				tb.user.Session = nil
+			}
+		}
+		tb.onQuery.Store(&disconnect)
+		receipt := event.ReadReceipt{ThreadID: "$unknownroot"}
+		require.NotPanics(t, func() { tb.portal.HandleMatrixReadReceipt(tb.user, testTargetEvent, receipt) })
+		tb.onQuery.Store(nil)
+		assert.Nil(t, tb.user.Session, "the disconnect never happened")
+		assert.Equal(t, []string{ackRequest}, stub.seen())
 	})
 }

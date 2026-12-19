@@ -819,7 +819,7 @@ func fnCreatePortal(ce *WrappedCommandEvent) {
 	} else if meta == nil {
 		ce.Reply("Channel not found")
 		return
-	} else if !ce.User.channelIsBridgeable(meta) {
+	} else if !ce.User.channelIsBridgeable(sess, meta) {
 		ce.Reply("That channel can't be bridged")
 		return
 	}

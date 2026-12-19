@@ -1196,7 +1196,9 @@ func genThreadName(evt *event.Event) string {
 	return title
 }
 
-func (portal *Portal) startThreadFromMatrix(sender *User, threadRoot id.EventID) (string, error) {
+// startThreadFromMatrix starts a Discord thread on threadRoot's message through sess, the session
+// the Matrix message's handler read for the whole send.
+func (portal *Portal) startThreadFromMatrix(sess *discordgo.Session, threadRoot id.EventID) (string, error) {
 	rootEvt, err := portal.getEvent(threadRoot)
 	if err != nil {
 		return "", fmt.Errorf("failed to get root event: %w", err)
@@ -1210,12 +1212,12 @@ func (portal *Portal) startThreadFromMatrix(sender *User, threadRoot id.EventID)
 		return "", fmt.Errorf("root event is already in a thread")
 	} else {
 		var ch *discordgo.Channel
-		ch, err = sender.Session.MessageThreadStartComplex(portal.Key.ChannelID, existingMsg.DiscordID, &discordgo.ThreadStart{
+		ch, err = sess.MessageThreadStartComplex(portal.Key.ChannelID, existingMsg.DiscordID, &discordgo.ThreadStart{
 			Name:                threadName,
 			AutoArchiveDuration: 24 * 60,
 			Type:                discordgo.ChannelTypeGuildPublicThread,
 			Location:            "Message",
-		}, portal.RefererOptIfUser(sender.Session, "")...)
+		}, portal.RefererOptIfUser(sess, "")...)
 		if err != nil {
 			return "", fmt.Errorf("error starting thread: %v", err)
 		}
@@ -1648,7 +1650,7 @@ func (portal *Portal) handleMatrixMessage(sender *User, evt *event.Event) {
 				return
 			}
 			var err error
-			threadID, err = portal.startThreadFromMatrix(sender, threadRoot)
+			threadID, err = portal.startThreadFromMatrix(sess, threadRoot)
 			if err != nil {
 				portal.log.Warn().Err(err).
 					Str("thread_root_mxid", threadRoot.String()).
@@ -1724,7 +1726,7 @@ func (portal *Portal) handleMatrixMessage(sender *User, evt *event.Event) {
 			}
 			sendReq.Attachments = []*discordgo.MessageAttachment{att}
 			isClip := false
-			prep, err := sender.Session.ChannelAttachmentCreate(channelID, &discordgo.ReqPrepareAttachments{
+			prep, err := sess.ChannelAttachmentCreate(channelID, &discordgo.ReqPrepareAttachments{
 				Files: []*discordgo.FilePrepare{{
 					Size: len(data),
 					Name: att.Filename,
@@ -1740,7 +1742,7 @@ func (portal *Portal) handleMatrixMessage(sender *User, evt *event.Event) {
 			}
 			prepared := prep.Attachments[0]
 			att.UploadedFilename = prepared.UploadFilename
-			err = uploadDiscordAttachment(sender.Session.Client, prepared.UploadURL, data)
+			err = uploadDiscordAttachment(sess.Client, prepared.UploadURL, data)
 			if err != nil {
 				go portal.sendMessageMetrics(evt, err, "Error reuploading media in")
 				return
@@ -2003,9 +2005,9 @@ func (portal *Portal) handleMatrixReaction(sender *User, evt *event.Event) {
 	}
 	// IsLoggedIn only checks for a stored token. Both Discord calls below (the reaction, and the
 	// thread join behind JoinThreadReaction) need a session, and this runs on the portal's message
-	// loop, which has no recover: a nil session here would take the whole bridge down. Without a
-	// webhook fallback for reactions, a missing session is reported the way the message and
-	// redaction handlers report one.
+	// loop, which has no recover: a nil session here would take the whole bridge down. The reaction
+	// uses the session read here; thread.Join reads its own, once. Without a webhook fallback for
+	// reactions, a missing session is reported the way the message and redaction handlers report one.
 	sess, err := sender.liveSession()
 	if err != nil {
 		go portal.sendMessageMetrics(evt, errUserNotLoggedIn, "Ignoring")
@@ -2238,7 +2240,9 @@ func (portal *Portal) handleMatrixRedaction(sender *User, evt *event.Event) {
 
 func (portal *Portal) HandleMatrixReadReceipt(brUser bridge.User, eventID id.EventID, receipt event.ReadReceipt) {
 	sender := brUser.(*User)
-	if sender.Session == nil {
+	// Use one session throughout: a Disconnect can clear sender.Session between the reads below.
+	sess, err := sender.liveSession()
+	if err != nil {
 		return
 	}
 	var thread *Thread
@@ -2264,7 +2268,7 @@ func (portal *Portal) HandleMatrixReadReceipt(brUser bridge.User, eventID id.Eve
 			return
 		}
 	}
-	if !sender.Session.IsUser {
+	if !sess.IsUser {
 		// Drop read receipts from bot users (after checking for the thread auto-join stuff)
 		return
 	}
@@ -2293,7 +2297,7 @@ func (portal *Portal) HandleMatrixReadReceipt(brUser bridge.User, eventID id.Eve
 			Msg("Dropping read receipt: thread ID mismatch")
 		return
 	}
-	resp, err := sender.Session.ChannelMessageAckNoToken(msg.DiscordProtoChannelID(), msg.DiscordID, portal.RefererOpt(msg.DiscordProtoChannelID()))
+	resp, err := sess.ChannelMessageAckNoToken(msg.DiscordProtoChannelID(), msg.DiscordID, portal.RefererOpt(msg.DiscordProtoChannelID()))
 	if err != nil {
 		log.Err(err).Msg("Failed to send read receipt to Discord")
 	} else if resp.Token != nil {

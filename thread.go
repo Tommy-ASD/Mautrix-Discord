@@ -121,6 +121,14 @@ func (thread *Thread) Join(user *User) {
 		return
 	}
 	log := user.log.With().Str("thread_id", thread.ID).Str("channel_id", thread.ParentID).Logger()
+	// Both callers (a join-thread reaction and a read receipt) run on the portal's message loop,
+	// which has no recover. Whatever they checked before, a Disconnect may have cleared the session
+	// since, so read it once here and use that session for the join.
+	sess, err := user.liveSession()
+	if err != nil {
+		log.Debug().Err(err).Msg("Not joining thread")
+		return
+	}
 	log.Debug().Msg("Joining thread")
 
 	var doBackfill, backfillStarted bool
@@ -139,11 +147,10 @@ func (thread *Thread) Join(user *User) {
 		}
 	}
 
-	var err error
-	if user.Session.IsUser {
-		err = user.Session.ThreadJoin(thread.ID, discordgo.WithLocationParam(discordgo.ThreadJoinLocationContextMenu), thread.RefererOpt())
+	if sess.IsUser {
+		err = sess.ThreadJoin(thread.ID, discordgo.WithLocationParam(discordgo.ThreadJoinLocationContextMenu), thread.RefererOpt())
 	} else {
-		err = user.Session.ThreadJoin(thread.ID)
+		err = sess.ThreadJoin(thread.ID)
 	}
 	if err != nil {
 		log.Error().Err(err).Msg("Error joining thread")
