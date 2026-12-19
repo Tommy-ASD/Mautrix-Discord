@@ -8,8 +8,9 @@ import (
 
 // channelIsBridgeable reports whether channel may be bridged: a DM always, a guild text, news,
 // voice or stage channel when sess's user can view it. The guild check reads sess's state and may
-// ask Discord through it, so a caller holding a session passes that one. With no session (nil)
-// there is no way to check, and a guild channel isn't bridgeable.
+// ask Discord through it, so a caller holding a session passes that one. If the permissions can't
+// be computed (the membership lookup fails, say), the channel counts as bridgeable, as before. Only
+// a missing session (nil) makes a guild channel not bridgeable: there is nothing to check with.
 func (user *User) channelIsBridgeable(sess *discordgo.Session, channel *discordgo.Channel) bool {
 	switch channel.Type {
 	case discordgo.ChannelTypeGuildText, discordgo.ChannelTypeGuildNews,

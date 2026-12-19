@@ -767,7 +767,9 @@ func TestMatrixReaction(t *testing.T) {
 	})
 }
 
-// HandleMatrixReadReceipt runs on the portal's message loop too.
+// mautrix-go calls HandleMatrixReadReceipt from the appservice event processor, which recovers a
+// panic, so a nil session there costs the receipt rather than the process. These call it directly
+// and require no panic all the same.
 func TestMatrixReadReceipt(t *testing.T) {
 	ackRequest := "POST /api/v9/channels/" + testChannelID + "/messages/" + testMessageID + "/ack"
 	t.Run("without a session", func(t *testing.T) {
