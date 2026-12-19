@@ -301,7 +301,10 @@ var cmdPing = &commands.FullHandler{
 }
 
 func fnPing(ce *WrappedCommandEvent) {
-	if ce.User.Session == nil {
+	sess := ce.User.Session
+	// Connect assigns the session before opening it and keeps it if the open fails. Until
+	// Discord's READY fills in the state's user, that session isn't connected either.
+	if sess == nil || sess.State.User == nil {
 		if ce.User.DiscordToken == "" {
 			ce.Reply("You're not logged in")
 		} else {
@@ -310,7 +313,7 @@ func fnPing(ce *WrappedCommandEvent) {
 	} else if ce.User.wasDisconnected {
 		ce.Reply("You're logged in, but the Discord connection seems to be dead 💥")
 	} else {
-		ce.Reply("You're logged in as @%s (`%s`)", ce.User.Session.State.User.Username, ce.User.DiscordID)
+		ce.Reply("You're logged in as @%s (`%s`)", sess.State.User.Username, ce.User.DiscordID)
 	}
 }
 
@@ -469,7 +472,12 @@ func fnSetRelay(ce *WrappedCommandEvent) {
 			return
 		}
 	case "create":
-		perms, err := ce.User.Session.UserChannelPermissions(ce.User.DiscordID, portal.Key.ChannelID, portal.RefererOptIfUser(ce.User.Session, "")...)
+		sess, err := ce.User.liveSession()
+		if err != nil {
+			ce.Reply("Failed to create webhook: %v", err)
+			return
+		}
+		perms, err := sess.UserChannelPermissions(ce.User.DiscordID, portal.Key.ChannelID, portal.RefererOptIfUser(sess, "")...)
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to check user permissions")
 			ce.Reply("Failed to check if you have permission to create webhooks")
@@ -484,7 +492,7 @@ func fnSetRelay(ce *WrappedCommandEvent) {
 			name = strings.Join(ce.Args[1:], " ")
 		}
 		log.Debug().Str("webhook_name", name).Msg("Creating webhook")
-		webhookMeta, err = ce.User.Session.WebhookCreate(portal.Key.ChannelID, name, "", portal.RefererOptIfUser(ce.User.Session, "")...)
+		webhookMeta, err = sess.WebhookCreate(portal.Key.ChannelID, name, "", portal.RefererOptIfUser(sess, "")...)
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to create webhook")
 			ce.Reply("Failed to create webhook: %v", err)
@@ -799,7 +807,12 @@ var cmdCreatePortal = &commands.FullHandler{
 }
 
 func fnCreatePortal(ce *WrappedCommandEvent) {
-	meta, err := ce.User.Session.Channel(ce.Args[0])
+	sess, err := ce.User.liveSession()
+	if err != nil {
+		ce.Reply("Failed to create portal: %v", err)
+		return
+	}
+	meta, err := sess.Channel(ce.Args[0])
 	if err != nil {
 		ce.Reply("Failed to get channel info: %v", err)
 		return

@@ -2001,6 +2001,16 @@ func (portal *Portal) handleMatrixReaction(sender *User, evt *event.Event) {
 		go portal.sendMessageMetrics(evt, errUserNotReceiver, "Ignoring")
 		return
 	}
+	// IsLoggedIn only checks for a stored token. Both Discord calls below (the reaction, and the
+	// thread join behind JoinThreadReaction) need a session, and this runs on the portal's message
+	// loop, which has no recover: a nil session here would take the whole bridge down. Without a
+	// webhook fallback for reactions, a missing session is reported the way the message and
+	// redaction handlers report one.
+	sess, err := sender.liveSession()
+	if err != nil {
+		go portal.sendMessageMetrics(evt, errUserNotLoggedIn, "Ignoring")
+		return
+	}
 
 	reaction := evt.Content.AsReaction()
 	if reaction.RelatesTo.Type != event.RelAnnotation {
@@ -2057,7 +2067,7 @@ func (portal *Portal) handleMatrixReaction(sender *User, evt *event.Event) {
 		return
 	}
 
-	err := sender.Session.MessageReactionAddUser(portal.GuildID, msg.DiscordProtoChannelID(), msg.DiscordID, emojiID)
+	err = sess.MessageReactionAddUser(portal.GuildID, msg.DiscordProtoChannelID(), msg.DiscordID, emojiID)
 	go portal.sendMessageMetrics(evt, err, "Error sending")
 	if err == nil {
 		dbReaction := portal.bridge.DB.Reaction.New()
