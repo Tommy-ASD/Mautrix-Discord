@@ -499,36 +499,7 @@ func (portal *Portal) CreateMatrixRoom(user *User, channel *discordgo.Channel) e
 	}
 	// Apply extra power levels from config, and for voice channels the MatrixRTC
 	// call-member override that makes the room a usable call room.
-	if len(portal.bridge.Config.Bridge.ExtraPowerLevels) > 0 || isVoiceChannel {
-		plOverride := &event.PowerLevelsEventContent{
-			Users: make(map[id.UserID]int, len(portal.bridge.Config.Bridge.ExtraPowerLevels)+2),
-		}
-		// Must include the room creator (intent) and bridge bot, otherwise
-		// Synapse rejects the request with "users did not contain <creator>".
-		plOverride.Users[intent.UserID] = 100
-		plOverride.Users[portal.bridge.Bot.UserID] = 100
-		for userID, level := range portal.bridge.Config.Bridge.ExtraPowerLevels {
-			plOverride.Users[userID] = level
-		}
-		if isVoiceChannel {
-			// MatrixRTC clients and bridge puppets join at PL 0 and must be able to
-			// publish their own org.matrix.msc3401.call.member state. The default
-			// state_default is 50, so drop that event type to 0 — matching what every
-			// MatrixRTC client does when it creates a voice room. Set the map directly:
-			// SetEventLevel elides values equal to the (mis-detected) default for an
-			// unknown-class event type.
-			//
-			// Only call.member is dropped: its state_key is the sender's MXID, so the
-			// homeserver's state-key-ownership rule confines each member to their own
-			// membership. org.matrix.msc3401.call (opaque call-id state_key, not user-
-			// owned) is left at state_default so a PL-0 member can't clobber arbitrary
-			// call objects.
-			plOverride.Events = map[string]int{
-				"org.matrix.msc3401.call.member": 0,
-			}
-		}
-		req.PowerLevelOverride = plOverride
-	}
+	req.PowerLevelOverride = portalPowerLevelOverride(intent.UserID, portal.bridge.Bot.UserID, portal.bridge.Config.Bridge.ExtraPowerLevels, isVoiceChannel)
 	if !portal.shouldSetDMRoomMetadata() && !portal.FriendNick {
 		req.Name = ""
 	}
