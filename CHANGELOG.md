@@ -5,6 +5,12 @@
   clients recognise them as voice channels, and the room's power levels drop
   `org.matrix.msc3401.call.member` to 0 so participants can publish their own
   call membership. Text-in-voice chat bridges like any other channel.
+* Fixed voice and stage portals on Synapse getting `m.room.power_levels`,
+  `m.room.history_visibility`, `m.room.server_acl`, `m.room.encryption` and
+  `m.room.tombstone` at power level 50 instead of 100: the call-member override
+  replaced Synapse's whole default `events` map. The override now restates those
+  defaults. Voice and stage portals created before this fix keep the lowered
+  levels until their power levels are repaired by hand.
 
 # v0.7.6 (2026-02-16)
 
