@@ -19,7 +19,12 @@ const callMemberEventType = "org.matrix.msc3401.call.member"
 // the room's power levels. So the homeserver's own defaults are restated here
 // (Synapse's createRoom defaults for room versions before 12; Continuwuity
 // re-inserts the same admin-only levels itself), plus the one voice-specific
-// entry.
+// entry. Because the map is replaced wholesale, any `events` map from Synapse's
+// default_power_level_content_override config is also replaced in voice portals.
+//
+// The list mirrors the `events` defaults in Synapse's
+// synapse/handlers/room.py (_send_events_for_new_room, develop branch,
+// checked 2026-12-29). Re-sync it if Synapse adds an admin-only default.
 func voiceRoomEventLevels() map[string]int {
 	return map[string]int{
 		event.StatePowerLevels.Type:       100,
@@ -40,7 +45,7 @@ func voiceRoomEventLevels() map[string]int {
 		// This does NOT confine each member to their own membership. The
 		// homeserver only checks state-key ownership for keys that start with
 		// '@', and MatrixRTC clients (matrix-js-sdk, so Hearth and Element
-		// Call) and Ember's puppets use per-device keys of the form
+		// Call) and, by default, Ember's puppets use per-device keys of the form
 		// "_@user:server_DEVICE_m.call", which do not. In a room version 11
 		// call room, any joined member can therefore overwrite or clear
 		// anyone's call membership. Clients take identity from the event's

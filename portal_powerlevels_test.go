@@ -117,13 +117,6 @@ func TestTextPortalPowerLevelOverride(t *testing.T) {
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	assert.NotContains(t, decoded, "events", "text portals must keep the homeserver's events map")
-	assert.Equal(t, []string{"users"}, keys(decoded))
-}
-
-func keys(m map[string]any) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
+	assert.Len(t, decoded, 1, "only users is overridden: %v", decoded)
+	assert.Contains(t, decoded, "users")
 }
